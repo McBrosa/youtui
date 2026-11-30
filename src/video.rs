@@ -28,12 +28,6 @@ use crate::config::{PixelVideoQuality, VideoRenderMode};
 use crate::kitty_shm::{KittyTransport, shm_supported};
 use crate::player_manager::PlaybackStatus;
 
-/// Decode-size ceiling for the pixel renderer. Panes larger than this are
-/// upscaled by the terminal-side image resize instead of pushing more raw
-/// RGB through the ffmpeg pipe and graphics protocol.
-/// ponytail: fixed 720p ceiling; make it configurable if 4K terminals care.
-const MAX_PIXEL_WIDTH: u32 = 1280;
-const MAX_PIXEL_HEIGHT: u32 = 720;
 const VIDEO_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const HIDDEN_VIDEO_GRACE: Duration = Duration::from_secs(3);
 // mpv's position is polled every 250 ms; smaller startup offsets are within one poll.
@@ -106,19 +100,29 @@ impl FrameExchange {
 
 /// Pure function: the pixel size ffmpeg should decode to for a pane of
 /// `cols` x `rows` cells. Half-block cells pack 2 pixels per cell; the pixel
-/// renderer uses the terminal's font size, capped at 720p so huge panes
+/// renderer uses the terminal's font size, capped at the selected quality so huge panes
 /// don't balloon the raw RGB pipe (the image resize upscales the rest).
-pub fn decode_size(cols: u16, rows: u16, font_size: Option<(u16, u16)>) -> (u16, u16) {
+pub fn decode_size(
+    cols: u16,
+    rows: u16,
+    font_size: Option<(u16, u16)>,
+    quality: PixelVideoQuality,
+) -> (u16, u16) {
     let Some((font_w, font_h)) = font_size else {
         return (cols, rows.saturating_mul(2));
     };
     let w = cols as u32 * font_w as u32;
     let h = rows as u32 * font_h as u32;
-    if w <= MAX_PIXEL_WIDTH && h <= MAX_PIXEL_HEIGHT {
+    let max_height = u32::from(quality.height());
+    let max_width = max_height * 16 / 9;
+    if w <= max_width && h <= max_height {
         return (w as u16, h as u16);
     }
-    let scale = (MAX_PIXEL_WIDTH as f64 / w as f64).min(MAX_PIXEL_HEIGHT as f64 / h as f64);
-    ((w as f64 * scale) as u16, (h as f64 * scale) as u16)
+    let scale = (max_width as f64 / w as f64).min(max_height as f64 / h as f64);
+    (
+        ((w as f64 * scale) as u16).max(1),
+        ((h as f64 * scale) as u16).max(1),
+    )
 }
 
 /// Detect terminal graphics support without touching stdin. The protocol is
@@ -468,11 +472,21 @@ impl VideoSession {
         }
         let frame_pos = self.frame_position();
         if self.synchronized {
-            return if paused {
-                (mpv_pos - frame_pos).abs() > STARTUP_SYNC_TOLERANCE
+            let lag = mpv_pos - frame_pos;
+            if paused || drift_exceeded(mpv_pos, frame_pos) {
+                return lag.abs() > STARTUP_SYNC_TOLERANCE;
+            }
+            // A stalled decoder resumes at normal speed unless explicitly allowed
+            // to drain the frames that audio already played during the stall.
+            if lag > STARTUP_SYNC_TOLERANCE {
+                self.catch_up_frame.store(
+                    ((mpv_pos - self.start_pos) * self.fps).round() as u64 + 1,
+                    Ordering::Relaxed,
+                );
             } else {
-                drift_exceeded(mpv_pos, frame_pos)
-            };
+                self.catch_up_frame.store(0, Ordering::Relaxed);
+            }
+            return false;
         }
         let advance = mpv_pos - self.start_pos;
         let lag = mpv_pos - frame_pos;
@@ -896,7 +910,7 @@ impl VideoState {
             let size = picker.font_size();
             (size.width, size.height)
         });
-        let (w_px, h_px) = decode_size(cols, rows, font_size);
+        let (w_px, h_px) = decode_size(cols, rows, font_size, quality);
 
         self.restart_if_stale(video_id, status.time_pos, w_px, h_px, fps);
         self.handle_session_death(video_id);
@@ -1499,18 +1513,27 @@ mod tests {
 
     #[test]
     fn decode_size_uses_half_block_grid_without_a_font_size() {
-        assert_eq!(decode_size(80, 24, None), (80, 48));
+        assert_eq!(decode_size(80, 24, None, PixelVideoQuality::P720), (80, 48));
     }
 
     #[test]
     fn decode_size_uses_font_pixels_and_caps_at_720p() {
         // 100x40 cells at 8x16px = 800x640, under the cap: exact.
-        assert_eq!(decode_size(100, 40, Some((8, 16))), (800, 640));
+        assert_eq!(
+            decode_size(100, 40, Some((8, 16)), PixelVideoQuality::P720),
+            (800, 640)
+        );
         // 200x50 cells at 10x20px = 2000x1000, over the cap: scaled to fit
         // 1280x720 preserving aspect (limited by width: 1280x640).
-        assert_eq!(decode_size(200, 50, Some((10, 20))), (1280, 640));
+        assert_eq!(
+            decode_size(200, 50, Some((10, 20)), PixelVideoQuality::P720),
+            (1280, 640)
+        );
         // Height-limited: 100x100 at 10x20 = 1000x2000 -> 360x720.
-        assert_eq!(decode_size(100, 100, Some((10, 20))), (360, 720));
+        assert_eq!(
+            decode_size(100, 100, Some((10, 20)), PixelVideoQuality::P720),
+            (360, 720)
+        );
     }
 
     #[test]
@@ -1730,6 +1753,15 @@ mod tests {
         assert!(session.synchronized);
         assert_eq!(session.frame_position(), 5.0);
         assert_eq!(session.catch_up_frame.load(Ordering::Relaxed), 0);
+        state.restart_if_stale("abc", status.time_pos + 0.75, 1, 2, fps);
+        let session = state
+            .session
+            .as_ref()
+            .expect("recover lag without reopening");
+        assert_eq!(
+            session.catch_up_frame.load(Ordering::Relaxed),
+            (5.75 * fps).round() as u64 + 1
+        );
         state.restart_if_stale("abc", status.time_pos + 3.0, 1, 2, fps);
         assert!(
             state.session.is_none(),
@@ -2148,7 +2180,8 @@ wait"#,
         let mut state = VideoState::new();
         state.picker = Some(picker_for_protocol(ProtocolType::Kitty, (16, 34)));
         state.kitty_transport = Some(KittyTransport::new(false));
-        let (width, height_px) = decode_size(188, 51, Some((16, 34)));
+        let (width, height_px) = decode_size(188, 51, Some((16, 34)), PixelVideoQuality::P240);
+        assert_eq!((width, height_px), (416, 240));
         let frame = Frame {
             width,
             height_px,
