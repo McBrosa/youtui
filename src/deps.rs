@@ -106,7 +106,9 @@ pub(crate) fn mpv_command() -> Command {
     let mut extractor = OsString::from("--script-opt=ytdl_hook-ytdl_path=");
     extractor.push(ytdlp_executable());
     let mut command = Command::new("mpv");
-    command.arg(extractor);
+    command
+        .arg(extractor)
+        .arg("--ytdl-raw-options-append=check-formats=");
     command
 }
 

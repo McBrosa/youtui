@@ -1258,6 +1258,7 @@ fn resolve_stream_url(
     let mut command = crate::deps::ytdlp_command();
     command.args([
         "--no-playlist",
+        "--check-formats",
         "--skip-download",
         "-f",
         &format,

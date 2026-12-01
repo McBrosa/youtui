@@ -55,6 +55,11 @@ fn search_and_mpv_share_the_executable_next_to_the_config() {
             let lines = wait_for_lines(&fixture.root.join(log), WAIT_TIMEOUT);
             assert_eq!(Path::new(&lines[0]), expected);
         }
+        let args = wait_for_lines(&fixture.mpv_args, WAIT_TIMEOUT);
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--ytdl-raw-options-append=check-formats=")
+        );
         youtui.write_all(b"q");
         assert!(youtui.wait_for_exit(WAIT_TIMEOUT).success());
     }
