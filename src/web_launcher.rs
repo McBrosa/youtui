@@ -27,6 +27,7 @@ pub fn run(options: WebOptions) -> Result<()> {
         .with_context(|| format!("cannot use port {port}; choose another port with --port"))?;
     drop(listener);
 
+    crate::deps::check_ytdlp_version()?;
     let binary = std::env::current_exe().context("cannot locate the youtui executable")?;
     let mut command = server_command(&binary)?;
     let token = bootstrap_token()?;

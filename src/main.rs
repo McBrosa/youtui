@@ -20,7 +20,7 @@ use anyhow::{Result, bail};
 use cleanup::{ManagedTempDir, setup_signal_handler};
 use config::Config;
 use player::detect_player;
-use search::{PaginatedSearch, check_ytdlp};
+use search::PaginatedSearch;
 use ui::FocusedPanel;
 use web_launcher::WebOptions;
 
@@ -45,8 +45,6 @@ fn main() -> Result<()> {
     // Load or create config (no CLI parsing)
     let mut config = Config::load_or_create()?;
 
-    // Check dependencies (now defensive only)
-    check_ytdlp()?;
     let player = detect_player()?;
     config.player = player;
 

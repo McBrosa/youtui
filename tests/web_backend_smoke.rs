@@ -689,13 +689,13 @@ fn start_backend(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(path) = extra_path {
-        let current = std::env::var_os("PATH").unwrap_or_default();
-        let paths = std::iter::once(path.to_path_buf())
-            .chain(std::env::split_paths(&current))
-            .collect::<Vec<_>>();
-        command.env("PATH", std::env::join_paths(paths).unwrap());
+    let path = extra_path.unwrap_or(config_path);
+    if extra_path.is_none() {
+        install_executable(path, "yt-dlp", "#!/bin/sh\nexit 1\n");
     }
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let paths = std::iter::once(path.to_path_buf()).chain(std::env::split_paths(&current));
+    command.env("PATH", std::env::join_paths(paths).unwrap());
     let mut child = command.spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
     let stdout = BufReader::new(child.stdout.take().unwrap());
@@ -759,7 +759,13 @@ fn install_media_tools(directory: &Path, yt_dlp: &str) {
 
 fn install_executable(directory: &Path, name: &str, contents: &str) {
     let path = directory.join(name);
-    fs::write(&path, contents).unwrap();
+    if name == "yt-dlp" {
+        let body = contents.strip_prefix("#!/bin/sh\n").unwrap();
+        let version_check = "if [ \"$1\" = --version ]; then printf '%s\\n' 2026.11.23; exit 0; fi";
+        fs::write(&path, format!("#!/bin/sh\n{version_check}\n{body}")).unwrap();
+    } else {
+        fs::write(&path, contents).unwrap();
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

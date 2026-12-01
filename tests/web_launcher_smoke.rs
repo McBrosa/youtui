@@ -15,6 +15,7 @@ fn web_launcher_runs_without_a_terminal_and_stops_its_server() {
     let script = bin.join("youtui_web");
     fs::write(&script, FAKE_SERVER).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    write_ytdlp(&bin, "2026.11.23");
     let port = free_port();
     let marker = directory.path().join("stopped");
     let config_marker = directory.path().join("config-path");
@@ -24,7 +25,10 @@ fn web_launcher_runs_without_a_terminal_and_stops_its_server() {
         .env("YOUTUI_TEST_STOP_MARKER", &marker)
         .env("YOUTUI_TEST_CONFIG_MARKER", &config_marker)
         .env("YOUTUI_CONFIG_PATH", "relative-web-test-config.toml")
-        .env("PATH", "/usr/bin:/bin")
+        .env(
+            "PATH",
+            std::env::join_paths([bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap(),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -92,6 +96,43 @@ fn free_port() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+#[test]
+fn startup_rejects_missing_or_mismatched_ytdlp() {
+    let directory = tempfile::tempdir().unwrap();
+    let bin = directory.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let port = free_port().to_string();
+    for version in [None, Some("2026.08.18.122307"), Some("2026.11.23.010203")] {
+        if let Some(version) = version {
+            write_ytdlp(&bin, version);
+        }
+        for args in [
+            vec![],
+            vec!["--backend-stdio"],
+            vec!["--web", "--no-open", "--port", &port],
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_youtui"))
+                .args(args)
+                .env("YOUTUI_CONFIG_PATH", directory.path().join("config.toml"))
+                .env("PATH", &bin)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("requires yt-dlp 2026.11.23"), "{error}");
+            if let Some(version) = version {
+                assert!(error.contains(version), "{error}");
+            }
+        }
+    }
+}
+
+fn write_ytdlp(bin: &std::path::Path, version: &str) {
+    let path = bin.join("yt-dlp");
+    fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' '{version}'\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 const FAKE_SERVER: &str = r#"#!/usr/bin/python3

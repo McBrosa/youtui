@@ -76,13 +76,6 @@ fn url_encode_query(query: &str) -> String {
     encoded
 }
 
-pub fn check_ytdlp() -> Result<()> {
-    if !crate::deps::check_dependency("yt-dlp") {
-        bail!("yt-dlp is not installed\nPlease install it with: pip install yt-dlp");
-    }
-    Ok(())
-}
-
 /// Lazy-paginated search: fetches one batch of raw yt-dlp results at a time
 /// and caches everything already fetched.
 #[derive(Clone)]

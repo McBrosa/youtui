@@ -351,6 +351,10 @@ import time
 
 control = pathlib.Path(os.environ["YOUTUI_SEARCH_CONTROL"])
 args = sys.argv[1:]
+if args == ["--version"]:
+    print("2026.11.23")
+    sys.exit(0)
+
 with open(os.environ["YOUTUI_SEARCH_INVOCATIONS"], "a", encoding="utf-8") as log:
     log.write(json.dumps(args) + "\n")
     log.flush()

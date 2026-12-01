@@ -19,7 +19,7 @@ A responsive terminal interface for searching, queueing, streaming, and download
 ## Requirements
 
 - Rust 1.90 or newer
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp)
+- [`yt-dlp` 2026.11.23](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23)
 - One supported player: [`mpv`](https://mpv.io/) (recommended), VLC, or mplayer
 - `ffmpeg` for in-terminal video and for merging or extracting downloads
 
@@ -107,27 +107,33 @@ The launcher also discovers a companion at `../lib/youtui/web` relative to the R
 `YOUTUI_WEB_DIR` selects a Phoenix source project instead of the repository default.
 `YOUTUI_CONFIG_PATH` selects an alternate settings file for development or isolated tests.
 
-If starting `yt-dlp` itself is slow, install its Python package in a virtual
-environment and link the environment’s `yt-dlp` executable at `bin/yt-dlp`
-beside the settings file. youtui and its mpv player use that copy for search
-and playback. By default they use the executable on your PATH.
+Both terminal and web modes require exactly yt-dlp 2026.11.23. Install it in
+an active Python virtual environment:
 
-On startup, youtui offers to install a missing `yt-dlp` or media player with Homebrew, apt, dnf, or pacman when the platform is recognized. It never treats non-interactive input as permission to run a package manager.
+```bash
+python3 -m pip install 'yt-dlp[default]==2026.11.23'
+```
 
-To install dependencies yourself:
+youtui checks for `bin/yt-dlp` beside its settings file first, then on your
+PATH. If you already have yt-dlp beside the settings file, update that copy or replace its link
+with the pinned executable. You can use this link to keep youtui on the pinned
+version while using another version on your PATH.
+
+On startup, terminal mode offers to install a missing media player with Homebrew,
+apt, dnf, or pacman when the platform is recognized. To install mpv and ffmpeg:
 
 ```bash
 # macOS
-brew install yt-dlp mpv ffmpeg
+brew install mpv ffmpeg
 
 # Debian / Ubuntu
-sudo apt install yt-dlp mpv ffmpeg
+sudo apt install mpv ffmpeg
 
 # Fedora / RHEL
-sudo dnf install yt-dlp mpv ffmpeg
+sudo dnf install mpv ffmpeg
 
 # Arch Linux
-sudo pacman -S yt-dlp mpv ffmpeg
+sudo pacman -S mpv ffmpeg
 ```
 
 ## Usage

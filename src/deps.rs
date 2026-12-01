@@ -1,4 +1,4 @@
-use std::env;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
@@ -6,6 +6,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
+
+const YTDLP_VERSION: &str = "2026.11.23";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Platform {
@@ -22,6 +24,7 @@ pub enum LinuxDistro {
 }
 
 pub fn ensure_dependencies() -> Result<()> {
+    check_ytdlp_version()?;
     let missing = missing_dependencies(check_dependency);
 
     if missing.is_empty() {
@@ -62,47 +65,63 @@ pub fn ensure_dependencies() -> Result<()> {
     Ok(())
 }
 
-fn local_ytdlp_bin() -> Option<PathBuf> {
-    let bin = Config::config_path().ok()?.parent()?.join("bin");
-    which::which(bin.join("yt-dlp")).ok().map(|_| bin)
+fn ytdlp_executable() -> PathBuf {
+    Config::config_path()
+        .ok()
+        .and_then(|config| which::which(config.parent()?.join("bin/yt-dlp")).ok())
+        .or_else(|| which::which("yt-dlp").ok())
+        .unwrap_or_else(|| PathBuf::from("yt-dlp"))
 }
 
 pub(crate) fn ytdlp_command() -> Command {
-    Command::new(local_ytdlp_bin().map_or_else(|| "yt-dlp".into(), |bin| bin.join("yt-dlp")))
+    Command::new(ytdlp_executable())
+}
+
+pub(crate) fn check_ytdlp_version() -> Result<()> {
+    let mut command = ytdlp_command();
+    let program = command.get_program().to_string_lossy().into_owned();
+    let install =
+        format!("Install with: python3 -m pip install 'yt-dlp[default]=={YTDLP_VERSION}'");
+    let output = command.arg("--version").output().with_context(|| {
+        format!("cannot run {program}; youtui requires yt-dlp {YTDLP_VERSION}\n{install}")
+    })?;
+    if !output.status.success() {
+        bail!(
+            "{program} --version failed ({}); youtui requires yt-dlp {YTDLP_VERSION}\n{install}",
+            output.status
+        );
+    }
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version.trim();
+    if version != YTDLP_VERSION {
+        bail!(
+            "{program} reports version {version:?}; youtui requires yt-dlp {YTDLP_VERSION}\n{install}"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn mpv_command() -> Command {
-    if let Some(bin) = local_ytdlp_bin()
-        && let Some(path) = env::var_os("PATH")
-        && let Ok(path) = env::join_paths(std::iter::once(bin).chain(env::split_paths(&path)))
-        && let Ok(mpv) = which::which("mpv")
-    {
-        // Resolve mpv on the caller's PATH before prioritizing yt-dlp for its hook.
-        let mut command = Command::new(mpv);
-        command.env("PATH", path);
-        return command;
-    }
-    Command::new("mpv")
+    // mpv also searches its own config directory for extractors by default.
+    let mut extractor = OsString::from("--script-opt=ytdl_hook-ytdl_path=");
+    extractor.push(ytdlp_executable());
+    let mut command = Command::new("mpv");
+    command.arg(extractor);
+    command
 }
 
-pub(crate) fn check_dependency(name: &str) -> bool {
-    (name == "yt-dlp" && local_ytdlp_bin().is_some()) || which::which(name).is_ok()
+fn check_dependency(name: &str) -> bool {
+    which::which(name).is_ok()
 }
 
-fn missing_dependencies(mut is_available: impl FnMut(&str) -> bool) -> Vec<&'static str> {
-    let mut missing = Vec::new();
-
-    if !is_available("yt-dlp") {
-        missing.push("yt-dlp");
-    }
-
+fn missing_dependencies(is_available: impl FnMut(&str) -> bool) -> Vec<&'static str> {
     // mpv is preferred for background playback, but VLC and mplayer are
     // supported fallbacks. Only install mpv when no supported player exists.
-    if !["mpv", "vlc", "mplayer"].into_iter().any(is_available) {
-        missing.push("mpv");
+    if ["mpv", "vlc", "mplayer"].into_iter().any(is_available) {
+        Vec::new()
+    } else {
+        vec!["mpv"]
     }
-
-    missing
 }
 
 fn parse_os_release(content: &str) -> LinuxDistro {
@@ -276,7 +295,7 @@ fn detect_platform() -> Result<Platform> {
         let distro = parse_os_release(&os_release);
         if distro == LinuxDistro::Unknown {
             bail!(
-                "Unsupported Linux distribution; automatic dependency installation is unavailable.\n\nInstall yt-dlp and one supported player (mpv, VLC, or mplayer) using your distribution's package manager, then relaunch youtui."
+                "Unsupported Linux distribution; automatic dependency installation is unavailable.\n\nInstall one supported player (mpv, VLC, or mplayer) using your distribution's package manager, then relaunch youtui."
             );
         }
         return Ok(Platform::Linux(distro));
@@ -302,19 +321,16 @@ mod tests {
 
     #[test]
     fn test_missing_dependencies_accepts_supported_fallback_players() {
-        let available = |name: &str| matches!(name, "yt-dlp" | "vlc");
+        let available = |name: &str| name == "vlc";
         assert!(missing_dependencies(available).is_empty());
 
         let available = |name: &str| name == "mplayer";
-        assert_eq!(missing_dependencies(available), vec!["yt-dlp"]);
+        assert!(missing_dependencies(available).is_empty());
     }
 
     #[test]
     fn test_missing_dependencies_requests_mpv_only_without_any_player() {
-        let available = |name: &str| name == "yt-dlp";
-        assert_eq!(missing_dependencies(available), vec!["mpv"]);
-
-        assert_eq!(missing_dependencies(|_| false), vec!["yt-dlp", "mpv"]);
+        assert_eq!(missing_dependencies(|_| false), vec!["mpv"]);
     }
 
     #[test]

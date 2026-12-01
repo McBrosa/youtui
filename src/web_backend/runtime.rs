@@ -49,6 +49,7 @@ struct MediaCache {
 
 /// Runs the version 1 framed protocol until stdin closes or shutdown is requested.
 pub fn run_stdio() -> Result<()> {
+    crate::deps::check_ytdlp_version()?;
     crate::cleanup::INTERRUPTED.store(false, Ordering::SeqCst);
     crate::cleanup::setup_signal_handler();
     let cache_dir = tempfile::Builder::new()

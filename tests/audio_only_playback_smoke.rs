@@ -329,6 +329,7 @@ impl SmokeFixture {
             r#"#!/bin/sh
 set -eu
 case " $* " in
+    " --version ") printf '%s\n' 2026.11.23; exit 0 ;;
     *" --skip-download "*)
         printf '%s\n' call >> video.calls
         printf '%s\n' 'fixture extraction failure' >&2
@@ -346,7 +347,11 @@ printf '%s\n' '{"id":"integration-audio-id","title":"Integration Audio Smoke Tra
             &fake_bin.join("mpv"),
             r#"#!/bin/sh
 set -eu
-command -v yt-dlp > mpv.extractor
+for arg do
+    case "$arg" in
+        --script-opt=ytdl_hook-ytdl_path=*) printf '%s\n' "${arg#*=ytdl_hook-ytdl_path=}" > mpv.extractor ;;
+    esac
+done
 tmp="${YOUTUI_SMOKE_MPV_ARGS}.tmp.$$"
 printf '%s\n' "$@" > "$tmp"
 mv "$tmp" "$YOUTUI_SMOKE_MPV_ARGS"
