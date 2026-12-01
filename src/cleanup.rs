@@ -1,3 +1,4 @@
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use colored::Colorize;
@@ -33,14 +34,20 @@ impl ManagedTempDir {
 impl Drop for ManagedTempDir {
     fn drop(&mut self) {
         if let Some(dir) = self.inner.take() {
+            let mut stdout = io::stdout().lock();
             if self.keep {
                 let path = dir.keep();
-                println!("{} {}", "Temporary files kept at:".green(), path.display());
+                let _ = writeln!(
+                    stdout,
+                    "{} {}",
+                    "Temporary files kept at:".green(),
+                    path.display()
+                );
             } else {
-                println!("{}", "Cleaning up temporary files...".yellow());
+                let _ = writeln!(stdout, "{}", "Cleaning up temporary files...".yellow());
                 // TempDir::drop handles the actual deletion
                 drop(dir);
-                println!("{}", "Temporary files deleted.".green());
+                let _ = writeln!(stdout, "{}", "Temporary files deleted.".green());
             }
         }
     }
@@ -48,15 +55,8 @@ impl Drop for ManagedTempDir {
 
 pub fn setup_signal_handler() {
     if let Err(error) = ctrlc::set_handler(move || {
-        if INTERRUPTED.load(Ordering::SeqCst) {
-            // Second Ctrl-C: force exit
-            std::process::exit(1);
-        }
+        // Repeated signals must leave time for player process groups to be reaped.
         INTERRUPTED.store(true, Ordering::SeqCst);
-        eprintln!(
-            "\n{}",
-            "Interrupted. Press Ctrl-C again to force exit.".yellow()
-        );
     }) {
         eprintln!("Failed to install Ctrl-C handler: {error}");
     }

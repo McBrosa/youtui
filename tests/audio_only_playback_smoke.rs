@@ -2,12 +2,13 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -28,6 +29,23 @@ fn audio_only_playback_survives_a_partial_ipc_timeout() {
 #[test]
 fn video_extraction_is_lazy_and_failures_require_an_explicit_retry() {
     check_playback(false);
+}
+
+#[test]
+fn closing_the_terminal_stops_the_buffered_player() {
+    let fixture = SmokeFixture::new(true);
+    let mut youtui = fixture.spawn_youtui();
+    youtui.wait_for_screen("Search", WAIT_TIMEOUT);
+    youtui.write_all(b"terminal close\r");
+    let pid_file = fixture.root.join("mpv.pid");
+    let pid: i32 = wait_for_lines(&pid_file, WAIT_TIMEOUT)[0].parse().unwrap();
+    youtui.finish_reader();
+    let exited = youtui.wait_for_exit(WAIT_TIMEOUT);
+    assert!(exited.success(), "{exited}");
+    // SAFETY: signal 0 checks the fixture process without sending it a signal.
+    let result = unsafe { libc::kill(pid, 0) };
+    assert_eq!(result, -1, "mpv survived terminal closure");
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
 }
 
 #[test]
@@ -357,6 +375,7 @@ for arg do
         --script-opt=ytdl_hook-ytdl_path=*) printf '%s\n' "${arg#*=ytdl_hook-ytdl_path=}" > mpv.extractor ;;
     esac
 done
+printf '%s\n' "$$" > mpv.pid
 tmp="${YOUTUI_SMOKE_MPV_ARGS}.tmp.$$"
 printf '%s\n' "$@" > "$tmp"
 mv "$tmp" "$YOUTUI_SMOKE_MPV_ARGS"
@@ -450,6 +469,7 @@ struct PtyProcess {
     writer: Option<File>,
     output: Arc<Mutex<Vec<u8>>>,
     reader: Option<JoinHandle<()>>,
+    stop_reader: Arc<AtomicBool>,
 }
 
 impl PtyProcess {
@@ -480,6 +500,9 @@ impl PtyProcess {
         let master = unsafe { File::from_raw_fd(master_fd) };
         // SAFETY: see above.
         let slave = unsafe { File::from_raw_fd(slave_fd) };
+        // SAFETY: the master is open and must stay in the test process only.
+        let result = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(result, 0);
         command
             .stdin(Stdio::from(
                 slave.try_clone().expect("failed to clone PTY slave"),
@@ -495,9 +518,20 @@ impl PtyProcess {
         let mut reader_file = master.try_clone().expect("failed to clone PTY master");
         let output = Arc::new(Mutex::new(Vec::new()));
         let reader_output = Arc::clone(&output);
+        let stop_reader = Arc::new(AtomicBool::new(false));
+        let reader_stop = Arc::clone(&stop_reader);
         let reader = thread::spawn(move || {
             let mut buffer = [0_u8; 4096];
-            loop {
+            let mut poll_fd = libc::pollfd {
+                fd: reader_file.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            while !reader_stop.load(Ordering::Relaxed) {
+                // SAFETY: poll_fd is initialized and its file stays open.
+                if unsafe { libc::poll(&mut poll_fd, 1, 50) } <= 0 {
+                    continue;
+                }
                 match reader_file.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(size) => reader_output
@@ -518,6 +552,7 @@ impl PtyProcess {
             writer: Some(master),
             output,
             reader: Some(reader),
+            stop_reader,
         }
     }
 
@@ -575,6 +610,7 @@ impl PtyProcess {
 
     fn finish_reader(&mut self) {
         self.writer.take();
+        self.stop_reader.store(true, Ordering::Relaxed);
         if let Some(reader) = self.reader.take() {
             reader.join().expect("PTY reader panicked");
         }

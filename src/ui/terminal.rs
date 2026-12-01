@@ -11,7 +11,43 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 
-pub type Tui = Terminal<CrosstermBackend<io::Stdout>>;
+pub type Tui = Terminal<CrosstermBackend<TerminalOutput>>;
+
+pub struct TerminalOutput(io::Stdout);
+
+impl Write for TerminalOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .write(bytes)
+            .or_else(|error| ignore_hangup(error, bytes.len()))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().or_else(|error| ignore_hangup(error, ()))
+    }
+}
+
+fn ignore_hangup<T>(error: io::Error, fallback: T) -> io::Result<T> {
+    // Ratatui attempts to restore the cursor during teardown even after the
+    // terminal is gone. Treat writes to that closed terminal as discarded.
+    if disconnected(libc::STDOUT_FILENO) {
+        Ok(fallback)
+    } else {
+        Err(error)
+    }
+}
+
+pub fn disconnected(fd: std::os::fd::RawFd) -> bool {
+    let mut terminal = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // macOS PTYs need POLLIN to report a hangup.
+    // SAFETY: the descriptor is initialized and poll does not consume input.
+    let ready = unsafe { libc::poll(&mut terminal, 1, 0) };
+    ready > 0 && terminal.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
 
 pub fn init_terminal() -> Result<Tui> {
     enable_raw_mode()?;
@@ -24,7 +60,7 @@ pub fn init_terminal() -> Result<Tui> {
         return Err(error.into());
     }
 
-    let backend = CrosstermBackend::new(stdout);
+    let backend = CrosstermBackend::new(TerminalOutput(stdout));
     match Terminal::new(backend) {
         Ok(terminal) => Ok(terminal),
         Err(error) => {

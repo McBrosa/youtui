@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::io::IsTerminal;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -174,6 +175,13 @@ pub fn run_app(
     search: &mut PaginatedSearch,
     temp_dir: &mut ManagedTempDir,
 ) -> Result<()> {
+    let terminal_fd = if std::io::stdin().is_terminal() {
+        Some(libc::STDIN_FILENO)
+    } else if std::io::stdout().is_terminal() {
+        Some(libc::STDOUT_FILENO)
+    } else {
+        None
+    };
     let (search_tx, search_rx) = mpsc::channel();
     let mut search_runtime = SearchRuntime::default();
     let mut last_tick = Instant::now();
@@ -183,7 +191,10 @@ pub fn run_app(
     let mut pixel_video_visible = false;
 
     loop {
-        if app.should_quit || INTERRUPTED.load(Ordering::SeqCst) {
+        if app.should_quit
+            || INTERRUPTED.load(Ordering::SeqCst)
+            || terminal_fd.is_some_and(crate::ui::terminal::disconnected)
+        {
             break;
         }
 
